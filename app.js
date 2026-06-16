@@ -56,6 +56,75 @@ function sendLogEmail(bodyLines) {
   window.location.href = gmail;
 }
 
+// ---- Vault upload (GitHub private inbox repo) --------------------------
+// Token + repo are stored on THIS device only. Token is fine-grained,
+// scoped to the inbox repo alone — never touches anything else.
+function getVaultCfg() {
+  const token = localStorage.getItem("ghToken");
+  const repo = localStorage.getItem("ghRepo"); // "owner/name"
+  return token && repo ? { token, repo } : null;
+}
+function setupVault() {
+  const repo = prompt("Inbox repo (owner/name):",
+    localStorage.getItem("ghRepo") || "valeriypinkhasov-collab/health-inbox");
+  if (!repo) return;
+  const token = prompt("Paste your fine-grained token\n(stored only on this phone, never uploaded):", "");
+  if (!token) return;
+  localStorage.setItem("ghRepo", repo.trim());
+  localStorage.setItem("ghToken", token.trim());
+  renderVaultStatus();
+  showToast("Vault upload connected ✓");
+}
+function renderVaultStatus() {
+  const cfg = getVaultCfg();
+  const dot = document.getElementById("vaultDot");
+  const status = document.getElementById("vaultStatus");
+  const btn = document.getElementById("vaultBtn");
+  if (!dot) return;
+  if (cfg) {
+    dot.style.color = "var(--accent)";
+    status.innerHTML = `Connected to <b>${cfg.repo}</b> — photos/PDFs upload straight to your vault inbox.`;
+    btn.textContent = "Reconnect / change token";
+  } else {
+    dot.style.color = "var(--muted)";
+    status.textContent = "Not connected — photos/PDFs use the share sheet.";
+    btn.textContent = "Connect vault upload";
+  }
+}
+function fileToBase64(file) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(r.result.split(",")[1]); // strip data: prefix
+    r.onerror = rej;
+    r.readAsDataURL(file);
+  });
+}
+async function ghPut(cfg, path, contentB64, message) {
+  const url = `https://api.github.com/repos/${cfg.repo}/contents/${encodeURIComponent(path).replace(/%2F/g, "/")}`;
+  const res = await fetch(url, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${cfg.token}`, Accept: "application/vnd.github+json" },
+    body: JSON.stringify({ message, content: contentB64 }),
+  });
+  if (!res.ok) throw new Error(`GitHub ${res.status}: ${(await res.text()).slice(0, 140)}`);
+  return res.json();
+}
+// Upload a file to inbox/. kind = "food" | "lab". Optional typed note saved alongside.
+async function uploadToInbox(file, kind, note) {
+  const cfg = getVaultCfg();
+  if (!cfg) return false; // caller falls back to share sheet
+  const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19); // 2026-06-15T14-30-00
+  const safe = file.name.replace(/[^\w.\-]/g, "_");
+  showToast("Uploading to vault…");
+  await ghPut(cfg, `inbox/${ts}__${kind}__${safe}`, await fileToBase64(file), `capture: ${kind} ${ts}`);
+  if (note && note.trim()) {
+    const noteB64 = btoa(unescape(encodeURIComponent(note.trim())));
+    await ghPut(cfg, `inbox/${ts}__${kind}.txt`, noteB64, `note: ${kind} ${ts}`);
+  }
+  showToast("Saved to vault ✓");
+  return true;
+}
+
 // Try the native share sheet for files (photo / PDF). Falls back gracefully.
 async function shareFiles(files, text) {
   if (navigator.canShare && navigator.canShare({ files })) {
@@ -131,9 +200,12 @@ const forms = {
       if (!file) return;
       $("#fl").textContent = `📎 ${file.name}`;
       const note = $("#f").value.trim();
+      try {
+        if (await uploadToInbox(file, "food", note)) { $("#fl").textContent = `✓ ${file.name} → vault`; return; }
+      } catch (err) { showToast("Upload failed — using share"); }
+      // Fallback when vault isn't connected (or upload failed)
       const ok = await shareFiles([file], `HEALTH LOG ${todayShort()}\nfood photo${note ? ": " + note : ""}`);
-      if (ok) { showToast("Shared — pick Mail"); }
-      else { showToast("Hold the photo → Share → Mail"); }
+      if (!ok) showToast("Hold the photo → Share → Mail");
     };
     $("#send").onclick = () => {
       const f = $("#f").value.trim();
@@ -195,18 +267,20 @@ const forms = {
     openForm(`
       <div class="field">
         <label>Bloodwork PDF</label>
-        <div class="sub">Picks the file and opens the share sheet → choose <b>Mail</b>. It attaches to a HEALTH LOG email to yourself.</div>
+        <div class="sub">${getVaultCfg() ? "Uploads straight to your vault inbox — no email, no attachments." : "Vault not connected yet — will use the share sheet → Mail. Connect vault upload on the home screen for one-tap."}</div>
       </div>
       <button class="btn btn-primary" id="pick">📄 Choose lab PDF</button>
       <input type="file" id="filePdf" accept="application/pdf,image/*" class="hidden" />
       <div class="filelist" id="fl"></div>
-      <div class="preview">Note: email attachment ingest of PDFs is the upgrade step (GitHub one-tap). For now this gets the file off your phone and to your inbox.</div>
     `);
     $("#pick").onclick = () => $("#filePdf").click();
     $("#filePdf").onchange = async (e) => {
       const file = e.target.files[0];
       if (!file) return;
       $("#fl").textContent = `📎 ${file.name}`;
+      try {
+        if (await uploadToInbox(file, "lab", "")) { $("#fl").textContent = `✓ ${file.name} → vault`; return; }
+      } catch (err) { showToast("Upload failed — using share"); }
       const ok = await shareFiles([file], `HEALTH LOG ${todayShort()}\nlab pdf attached`);
       if (!ok) showToast("Use Share → Mail to send it");
     };
@@ -261,6 +335,8 @@ const forms = {
 
 document.querySelectorAll("[data-go]").forEach(b => b.onclick = () => forms[b.dataset.go]());
 $("#back").onclick = goHome;
+$("#vaultBtn").onclick = setupVault;
+renderVaultStatus();
 
 // Register service worker for offline / installable PWA.
 if ("serviceWorker" in navigator) {
