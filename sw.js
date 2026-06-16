@@ -1,5 +1,5 @@
 // Minimal offline cache so the app opens with no connection.
-const CACHE = "healthlog-v1";
+const CACHE = "healthlog-v2";
 const ASSETS = ["./", "./index.html", "./app.js", "./manifest.webmanifest", "./icon.svg"];
 
 self.addEventListener("install", (e) => {

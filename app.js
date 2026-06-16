@@ -47,9 +47,13 @@ function sendLogEmail(bodyLines) {
   if (!to) return showToast("Set your email first");
   const subject = `HEALTH LOG ${todayShort()}`;
   const body = bodyLines.filter(Boolean).join("\n");
-  const url = `mailto:${to}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-  showToast("Opening Mail…");
-  window.location.href = url;
+  // Open the GMAIL APP specifically — never the iOS default mail app
+  // (which may be a work/Outlook account). This forces Gmail.
+  const gmail = `googlegmail:///co?to=${encodeURIComponent(to)}`
+    + `&subject=${encodeURIComponent(subject)}`
+    + `&body=${encodeURIComponent(body)}`;
+  showToast("Opening Gmail…");
+  window.location.href = gmail;
 }
 
 // Try the native share sheet for files (photo / PDF). Falls back gracefully.
